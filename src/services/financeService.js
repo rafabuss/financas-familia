@@ -103,20 +103,37 @@ export const getPendingTransactions = () => {
 // CONVERSORES DE FORMATO (CAMELCASE <-> SNAKE_CASE)
 // ==========================================
 
-export const accountToClient = (row) => ({
-  id: row.id,
-  name: row.name,
-  bank: row.bank,
-  type: row.type || 'corrente',
-  initialBalanceCents: Number(row.initial_balance_cents ?? row.initialBalanceCents ?? 0),
-  holder: row.holder || 'Família',
-  color: row.color || '#2563eb',
-  archived: Boolean(row.archived),
-  ownerId: row.owner_id || row.ownerId || 'user-all',
-  householdId: row.household_id || row.householdId || null,
-});
+export const accountToClient = (row) => {
+  const archived = Boolean(row.archived);
+  const hasExplicitActive = row.is_active !== undefined && row.is_active !== null;
+  const hasExplicitClientActive = row.isActive !== undefined && row.isActive !== null;
+  const isActive = hasExplicitActive
+    ? Boolean(row.is_active)
+    : hasExplicitClientActive
+    ? Boolean(row.isActive)
+    : !archived;
+
+  return {
+    id: row.id,
+    name: row.name,
+    bank: row.bank,
+    type: row.type || 'corrente',
+    initialBalanceCents: Number(row.initial_balance_cents ?? row.initialBalanceCents ?? 0),
+    holder: row.holder || 'Família',
+    color: row.color || '#2563eb',
+    archived: !isActive,
+    isActive,
+    disabledAt: row.disabled_at ?? row.disabledAt ?? null,
+    inactivePeriods: Array.isArray(row.inactive_periods ?? row.inactivePeriods)
+      ? (row.inactive_periods ?? row.inactivePeriods)
+      : [],
+    ownerId: row.owner_id || row.ownerId || 'user-all',
+    householdId: row.household_id || row.householdId || null,
+  };
+};
 
 export const accountToDb = (acc) => {
+  const isActive = acc.isActive !== undefined ? Boolean(acc.isActive) : !Boolean(acc.archived);
   const obj = {
     id: acc.id,
     name: acc.name,
@@ -125,7 +142,10 @@ export const accountToDb = (acc) => {
     initial_balance_cents: acc.initialBalanceCents,
     holder: acc.holder,
     color: acc.color,
-    archived: acc.archived,
+    archived: !isActive,
+    is_active: isActive,
+    disabled_at: acc.disabledAt || null,
+    inactive_periods: Array.isArray(acc.inactivePeriods) ? acc.inactivePeriods : [],
     owner_id: acc.ownerId,
   };
   if (acc.householdId || acc.household_id) {
@@ -134,21 +154,38 @@ export const accountToDb = (acc) => {
   return obj;
 };
 
-export const cardToClient = (row) => ({
-  id: row.id,
-  name: row.name,
-  bank: row.bank,
-  flag: row.flag || 'Mastercard',
-  limitCents: Number(row.limit_cents ?? row.limitCents ?? 0),
-  closingDay: Number(row.closing_day ?? row.closingDay ?? 25),
-  dueDay: Number(row.due_day ?? row.dueDay ?? 5),
-  color: row.color || '#1e293b',
-  archived: Boolean(row.archived),
-  ownerId: row.owner_id || row.ownerId || 'user-all',
-  householdId: row.household_id || row.householdId || null,
-});
+export const cardToClient = (row) => {
+  const archived = Boolean(row.archived);
+  const hasExplicitActive = row.is_active !== undefined && row.is_active !== null;
+  const hasExplicitClientActive = row.isActive !== undefined && row.isActive !== null;
+  const isActive = hasExplicitActive
+    ? Boolean(row.is_active)
+    : hasExplicitClientActive
+    ? Boolean(row.isActive)
+    : !archived;
+
+  return {
+    id: row.id,
+    name: row.name,
+    bank: row.bank,
+    flag: row.flag || 'Mastercard',
+    limitCents: Number(row.limit_cents ?? row.limitCents ?? 0),
+    closingDay: Number(row.closing_day ?? row.closingDay ?? 25),
+    dueDay: Number(row.due_day ?? row.dueDay ?? 5),
+    color: row.color || '#1e293b',
+    archived: !isActive,
+    isActive,
+    disabledAt: row.disabled_at ?? row.disabledAt ?? null,
+    inactivePeriods: Array.isArray(row.inactive_periods ?? row.inactivePeriods)
+      ? (row.inactive_periods ?? row.inactivePeriods)
+      : [],
+    ownerId: row.owner_id || row.ownerId || 'user-all',
+    householdId: row.household_id || row.householdId || null,
+  };
+};
 
 export const cardToDb = (c) => {
+  const isActive = c.isActive !== undefined ? Boolean(c.isActive) : !Boolean(c.archived);
   const obj = {
     id: c.id,
     name: c.name,
@@ -158,7 +195,10 @@ export const cardToDb = (c) => {
     closing_day: c.closingDay,
     due_day: c.dueDay,
     color: c.color,
-    archived: c.archived,
+    archived: !isActive,
+    is_active: isActive,
+    disabled_at: c.disabledAt || null,
+    inactive_periods: Array.isArray(c.inactivePeriods) ? c.inactivePeriods : [],
     owner_id: c.ownerId,
   };
   if (c.householdId || c.household_id) {
@@ -274,6 +314,12 @@ export const transactionToClient = (row) => {
         : (row.recurrence_rule_id || row.recurrenceRuleId || null),
     isInvoicePayment,
     invoiceMonth,
+    isActive: row.is_active !== undefined && row.is_active !== null
+      ? Boolean(row.is_active)
+      : row.isActive !== undefined && row.isActive !== null
+      ? Boolean(row.isActive)
+      : true,
+    disabledAt: row.disabled_at ?? row.disabledAt ?? null,
     householdId: row.household_id || row.householdId || null,
   };
 };
@@ -315,6 +361,8 @@ export const transactionToDb = (tx) => {
     installment_count: tx.installmentCount || null,
     is_recurring: Boolean(tx.isRecurring),
     recurrence_rule_id: recurrenceRuleId,
+    is_active: tx.isActive !== undefined ? Boolean(tx.isActive) : true,
+    disabled_at: tx.disabledAt || null,
   };
   if (tx.householdId || tx.household_id) {
     obj.household_id = tx.householdId || tx.household_id;
@@ -1060,6 +1108,8 @@ const isTransactionSchemaCompatError = (error) => {
     code === 'PGRST204' ||
     msg.includes('destination_account_id') ||
     msg.includes('savings_goal_id') ||
+    msg.includes('is_active') ||
+    msg.includes('disabled_at') ||
     msg.includes('schema cache') ||
     msg.includes('transactions_type_check')
   );
@@ -1084,10 +1134,14 @@ const buildTransactionSchemaFallback = (dbData, origItem, error) => {
     code === 'PGRST204' ||
     msg.includes('destination_account_id') ||
     msg.includes('savings_goal_id') ||
+    msg.includes('is_active') ||
+    msg.includes('disabled_at') ||
     msg.includes('schema cache')
   ) {
     delete copy.destination_account_id;
     delete copy.savings_goal_id;
+    delete copy.is_active;
+    delete copy.disabled_at;
   }
 
   // Se o PostgREST indicar outra coluna específica ausente no schema cache, remove-a também
@@ -1275,6 +1329,23 @@ export const syncItem = async (entity, item, isDelete = false) => {
           if (entity === 'scenarios' && (res.error.code === '42703' || String(res.error.message || '').includes('adjustments'))) {
             const { adjustments, ...fallbackScen } = dbData;
             const retryRes = await supabase.from('scenarios').upsert(fallbackScen);
+            if (!retryRes?.error) {
+              return { success: true };
+            }
+          }
+
+          // 4. Fallback para accounts/cards caso colunas is_active/disabled_at/inactive_periods ainda não existam no Supabase
+          if (
+            (entity === 'accounts' || entity === 'cards') &&
+            (res.error.code === '42703' ||
+              res.error.code === 'PGRST204' ||
+              String(res.error.message || '').includes('is_active') ||
+              String(res.error.message || '').includes('disabled_at') ||
+              String(res.error.message || '').includes('inactive_periods') ||
+              String(res.error.message || '').includes('schema cache'))
+          ) {
+            const { is_active, disabled_at, inactive_periods, ...fallbackEntity } = dbData;
+            const retryRes = await supabase.from(targetTable).upsert(fallbackEntity);
             if (!retryRes?.error) {
               return { success: true };
             }

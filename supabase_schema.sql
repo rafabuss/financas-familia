@@ -83,8 +83,16 @@ CREATE TABLE IF NOT EXISTS public.transactions (
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- Garante a coluna destination_account_id em instalações prévias
+-- Garante a coluna destination_account_id e campos de ativação/desativação em instalações prévias
 ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS destination_account_id TEXT REFERENCES public.accounts(id) ON DELETE SET NULL;
+ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE public.transactions ADD COLUMN IF NOT EXISTS disabled_at TEXT;
+ALTER TABLE public.accounts ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE public.accounts ADD COLUMN IF NOT EXISTS disabled_at TEXT;
+ALTER TABLE public.accounts ADD COLUMN IF NOT EXISTS inactive_periods JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE public.cards ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE public.cards ADD COLUMN IF NOT EXISTS disabled_at TEXT;
+ALTER TABLE public.cards ADD COLUMN IF NOT EXISTS inactive_periods JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 -- 6. Tabela de Cofrinhos, Caixinhas & Metas de Reserva (Fase 6.1)
 CREATE TABLE IF NOT EXISTS public.savings_goals (

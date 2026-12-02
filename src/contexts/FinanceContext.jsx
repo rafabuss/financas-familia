@@ -302,6 +302,18 @@ export function FinanceProvider({ children }) {
     scope: 'this_only',
   });
 
+  // Modal de ativação/desativação com memória temporal (Contas, Cartões e Lançamentos)
+  const [activeToggleModal, setActiveToggleModal] = useState({
+    isOpen: false,
+    entityType: null, // 'account' | 'card' | 'transaction'
+    action: null, // 'deactivate' | 'reactivate'
+    item: null,
+    seriesCount: 0,
+    futureCount: 0,
+    pastDisabledCount: 0,
+    futureDisabledCount: 0,
+  });
+
   // Modal de validação e conflito de teto de envelopes (Pai vs Subcategoria)
   const [categoryConflictModal, setCategoryConflictModal] = useState({
     isOpen: false,
@@ -1136,7 +1148,28 @@ export function FinanceProvider({ children }) {
     return filtered.map(maskTransactionForViewer);
   }, [transactions, currentMemberId, maskTransactionForViewer, userHiddenAccountIds, hasFamilySharedAccess, userVisibleEntities, currentUser]);
 
-  // Recálculo do Saldo Atual por Conta (filtrado)
+  // Helpers de ativação/desativação e períodos inativos (Fase 8)
+  const isAccountActive = useCallback((acc) => {
+    return Boolean(acc && acc.isActive !== false && !acc.archived);
+  }, []);
+
+  const isCardActive = useCallback((card) => {
+    return Boolean(card && card.isActive !== false && !card.archived);
+  }, []);
+
+  const isDateInInactivePeriods = useCallback((dateStr, periods) => {
+    if (!dateStr || !Array.isArray(periods) || periods.length === 0) return false;
+    const d = String(dateStr).slice(0, 10);
+    return periods.some((p) => {
+      if (!p || !p.from) return false;
+      return d >= p.from && (!p.to || d <= p.to);
+    });
+  }, []);
+
+  const accountMap = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
+  const cardMap = useMemo(() => new Map(cards.map((c) => [c.id, c])), [cards]);
+
+  // Recálculo do Saldo Atual por Conta (filtrado e respeitando lançamentos/períodos inativos)
   const accountBalances = useMemo(() => {
     const balances = {};
     accounts.forEach((acc) => {
@@ -1144,27 +1177,45 @@ export function FinanceProvider({ children }) {
     });
 
     visibleTransactions.forEach((tx) => {
-      if (tx.status === 'REALIZADO') {
-        if (tx.type === 'TRANSFER') {
-          // Na transferência, deduz da conta de origem e credita na conta de destino
-          if (tx.accountId && balances[tx.accountId] !== undefined) {
+      if (tx.status !== 'REALIZADO') return;
+      if (tx.isActive === false) return;
+
+      const effDate = (tx.dueDate || tx.date || '').slice(0, 10);
+
+      // Se for pagamento de fatura de um cartão inativo (ou em período inativo), desconsiderar
+      if (tx.isInvoicePayment && tx.targetCardId) {
+        const targetCard = cardMap.get(tx.targetCardId);
+        if (targetCard && (!isCardActive(targetCard) || isDateInInactivePeriods(effDate, targetCard.inactivePeriods))) {
+          return;
+        }
+      }
+
+      if (tx.type === 'TRANSFER') {
+        if (tx.accountId && balances[tx.accountId] !== undefined) {
+          const origAcc = accountMap.get(tx.accountId);
+          if (!origAcc || !isDateInInactivePeriods(effDate, origAcc.inactivePeriods)) {
             balances[tx.accountId] -= tx.amountCents;
           }
-          if (tx.destinationAccountId && balances[tx.destinationAccountId] !== undefined) {
+        }
+        if (tx.destinationAccountId && balances[tx.destinationAccountId] !== undefined) {
+          const destAcc = accountMap.get(tx.destinationAccountId);
+          if (!destAcc || !isDateInInactivePeriods(effDate, destAcc.inactivePeriods)) {
             balances[tx.destinationAccountId] += tx.amountCents;
           }
-        } else if (tx.accountId && balances[tx.accountId] !== undefined) {
-          if (tx.type === 'INCOME') {
-            balances[tx.accountId] += tx.amountCents;
-          } else if (tx.type === 'EXPENSE') {
-            balances[tx.accountId] -= tx.amountCents;
-          }
+        }
+      } else if (tx.accountId && balances[tx.accountId] !== undefined) {
+        const acc = accountMap.get(tx.accountId);
+        if (acc && isDateInInactivePeriods(effDate, acc.inactivePeriods)) return;
+        if (tx.type === 'INCOME') {
+          balances[tx.accountId] += tx.amountCents;
+        } else if (tx.type === 'EXPENSE') {
+          balances[tx.accountId] -= tx.amountCents;
         }
       }
     });
 
     return balances;
-  }, [accounts, visibleTransactions]);
+  }, [accounts, visibleTransactions, accountMap, cardMap, isCardActive, isDateInInactivePeriods]);
 
   // Contas filtradas pelo titular selecionado e contas ocultas (Fase 7)
   const visibleAccounts = useMemo(() => {
@@ -1368,24 +1419,89 @@ export function FinanceProvider({ children }) {
     return tx.date;
   }, [cards]);
 
+  // Verifica se um lançamento entra na contabilidade (Fase 8: contas, cartões, lançamentos e períodos inativos)
+  const isTransactionCountable = useCallback((tx) => {
+    if (!tx) return false;
+    if (tx.status === 'CANCELADO') return false;
+    if (tx.isActive === false) return false;
+    if (tx.isCardInactive) return false;
+
+    const effDate = (getTxDueDate(tx) || tx.date || '').slice(0, 10);
+
+    if (tx.cardId) {
+      const card = cardMap.get(tx.cardId);
+      if (card && (!isCardActive(card) || isDateInInactivePeriods(effDate, card.inactivePeriods))) {
+        return false;
+      }
+    }
+
+    if (tx.isInvoicePayment && tx.targetCardId) {
+      const targetCard = cardMap.get(tx.targetCardId);
+      if (targetCard && (!isCardActive(targetCard) || isDateInInactivePeriods(effDate, targetCard.inactivePeriods))) {
+        return false;
+      }
+    }
+
+    if (tx.type === 'TRANSFER') {
+      const origAcc = tx.accountId ? accountMap.get(tx.accountId) : null;
+      const destAcc = tx.destinationAccountId ? accountMap.get(tx.destinationAccountId) : null;
+      const origInactive = origAcc && (!isAccountActive(origAcc) || isDateInInactivePeriods(effDate, origAcc.inactivePeriods));
+      const destInactive = destAcc && (!isAccountActive(destAcc) || isDateInInactivePeriods(effDate, destAcc.inactivePeriods));
+      if (origInactive && destInactive) return false;
+    } else if (tx.accountId) {
+      const acc = accountMap.get(tx.accountId);
+      if (acc && (!isAccountActive(acc) || isDateInInactivePeriods(effDate, acc.inactivePeriods))) {
+        return false;
+      }
+    }
+
+    return true;
+  }, [getTxDueDate, cardMap, accountMap, isCardActive, isAccountActive, isDateInInactivePeriods]);
+
+  // Lançamentos efetivamente contabilizados (filtra inativos, contas/cartões desativados e períodos pausados)
+  const countableTransactions = useMemo(() => {
+    return visibleTransactions.filter(isTransactionCountable);
+  }, [visibleTransactions, isTransactionCountable]);
+
+  // Resumo de itens inativos para indicador visual no Dashboard
+  const inactiveSummary = useMemo(() => {
+    const inactiveAccountsCount = visibleAccounts.filter((a) => !isAccountActive(a)).length;
+    const inactiveCardsCount = visibleCards.filter((c) => !isCardActive(c)).length;
+    const inactiveTransactionsCount = visibleTransactions.filter((t) => t.isActive === false && t.status !== 'CANCELADO').length;
+    const accountsWithPeriodsCount = visibleAccounts.filter((a) => isAccountActive(a) && Array.isArray(a.inactivePeriods) && a.inactivePeriods.length > 0).length;
+    const cardsWithPeriodsCount = visibleCards.filter((c) => isCardActive(c) && Array.isArray(c.inactivePeriods) && c.inactivePeriods.length > 0).length;
+    const totalInactiveCount = inactiveAccountsCount + inactiveCardsCount + inactiveTransactionsCount;
+    return {
+      inactiveAccountsCount,
+      inactiveCardsCount,
+      inactiveTransactionsCount,
+      accountsWithPeriodsCount,
+      cardsWithPeriodsCount,
+      totalInactiveCount,
+      hasAnyInactive: totalInactiveCount > 0 || accountsWithPeriodsCount > 0 || cardsWithPeriodsCount > 0,
+    };
+  }, [visibleAccounts, visibleCards, visibleTransactions, isAccountActive, isCardActive]);
+
   // Verifica se um lançamento está de fato em atraso (comprometido com vencimento anterior a hoje)
   const isTxOverdue = useCallback((tx, todayStr = new Date().toISOString().slice(0, 10)) => {
     if (!tx || tx.isHypothetical) return false;
+    if (tx.isActive === false || tx.isCardInactive) return false;
     if (tx.isInvoiceMaster) {
       return tx.status === 'EM ATRASO' || (!tx.isPaid && Boolean(tx.dueDate && tx.dueDate < todayStr));
     }
+    if (!isTransactionCountable(tx)) return false;
     // Compras em cartão de crédito pertencem à fatura do cartão (cardInvoiceMaster), não são contas avulsas de débito em conta
     if (tx.cardId) return false;
     if (tx.status !== 'COMPROMETIDO') return false;
     const dueDate = getTxDueDate(tx);
     return Boolean(dueDate && dueDate < todayStr);
-  }, [getTxDueDate]);
+  }, [getTxDueDate, isTransactionCountable]);
 
   // Extrai fluxos de receitas e despesas para simulação What-If interativa na Projeção
   const availableWhatIfStreams = useMemo(() => {
     // 1. Receitas Mapeadas
     const incomeMap = new Map();
-    visibleTransactions.forEach((tx) => {
+    countableTransactions.forEach((tx) => {
       if (tx.type !== 'INCOME' || tx.status === 'CANCELADO') return;
       const key = tx.recurrenceRuleId
         ? `rec:${tx.recurrenceRuleId}`
@@ -1412,7 +1528,7 @@ export function FinanceProvider({ children }) {
 
     // 2. Despesas & Parcelamentos Mapeados
     const expenseMap = new Map();
-    visibleTransactions.forEach((tx) => {
+    countableTransactions.forEach((tx) => {
       if (tx.type !== 'EXPENSE' || tx.status === 'CANCELADO') return;
       if (tx.installmentGroupId) {
         const key = `group:${tx.installmentGroupId}`;
@@ -1470,7 +1586,7 @@ export function FinanceProvider({ children }) {
       incomes: Array.from(incomeMap.values()),
       expenses: Array.from(expenseMap.values()),
     };
-  }, [visibleTransactions, getTxDueDate, currentActualMonth]);
+  }, [countableTransactions, getTxDueDate, currentActualMonth]);
 
   // Resumo consolidado do impacto da simulação What-If
   const whatIfSummary = useMemo(() => {
@@ -1548,8 +1664,9 @@ export function FinanceProvider({ children }) {
           (t) => t.isInvoicePayment && t.targetCardId === card.id && t.invoiceMonth === monthKey && t.status !== 'CANCELADO'
         );
 
+        const activeCard = isCardActive(card);
         const totalExpensesCents = items
-          .filter((t) => t.type === 'EXPENSE')
+          .filter((t) => t.type === 'EXPENSE' && (activeCard ? isTransactionCountable(t) : t.isActive !== false))
           .reduce((acc, t) => acc + t.amountCents, 0);
 
         const allItemsRealizado = items.length > 0 && items.every((t) => t.status === 'REALIZADO');
@@ -1567,9 +1684,13 @@ export function FinanceProvider({ children }) {
           status = 'COMPROMETIDO';
         }
 
+        const isPeriodInactive = isDateInInactivePeriods(dueDateIso, card.inactivePeriods);
+
         masters.push({
           id: `invoice-master-${card.id}-${monthKey}`,
           isInvoiceMaster: true,
+          isCardInactive: !activeCard || isPeriodInactive,
+          isActive: activeCard && !isPeriodInactive,
           cardId: card.id,
           card,
           monthKey,
@@ -1590,7 +1711,7 @@ export function FinanceProvider({ children }) {
     });
 
     return masters;
-  }, [cards, visibleTransactions, getTxDueDate, currentMemberId]);
+  }, [cards, visibleTransactions, getTxDueDate, currentMemberId, isCardActive, isTransactionCountable, isDateInInactivePeriods]);
 
   // Junção de lançamentos reais (contas bancárias e faturas mestres consolidadas) com simulações hipotéticas
   const allDisplayTransactions = useMemo(() => {
@@ -1613,7 +1734,7 @@ export function FinanceProvider({ children }) {
     const last6Start = getMonthOffset(-5);
     const thisMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
 
-    let list = visibleTransactions.filter((tx) => {
+    let list = countableTransactions.filter((tx) => {
       if (tx.status === 'CANCELADO') return false;
       const effectiveDate = getTxDueDate(tx) || tx.date || '';
       if (!effectiveDate) return false;
@@ -1652,7 +1773,7 @@ export function FinanceProvider({ children }) {
     }
 
     return list;
-  }, [visibleTransactions, hypotheticalTransactions, chartIncludeScenarios, chartPeriodFilter, chartSpecificMonth, dashboardMonth, currentMemberId, getTxDueDate]);
+  }, [countableTransactions, hypotheticalTransactions, chartIncludeScenarios, chartPeriodFilter, chartSpecificMonth, dashboardMonth, currentMemberId, getTxDueDate]);
 
   // Mês ativo de referência para gráficos quando em modo de mês único
   const activeChartMonth = useMemo(() => {
@@ -1915,7 +2036,11 @@ export function FinanceProvider({ children }) {
         return new Date(dateA + 'T12:00:00') - new Date(dateB + 'T12:00:00');
       });
       // Limite comprometido total (soma de todas as parcelas ativas)
-      const committed = cardTxs.reduce((acc, t) => acc + (t.type === 'EXPENSE' ? t.amountCents : 0), 0);
+      const activeCard = isCardActive(card);
+      const countableCardTxs = cardTxs.filter((t) =>
+        activeCard ? isTransactionCountable(t) : t.isActive !== false
+      );
+      const committed = countableCardTxs.reduce((acc, t) => acc + (t.type === 'EXPENSE' ? t.amountCents : 0), 0);
 
       // Itens da fatura do mês selecionado no dashboard
       const monthItems = cardTxs.filter((t) => {
@@ -1924,7 +2049,7 @@ export function FinanceProvider({ children }) {
       });
 
       const currentMonthExpenses = monthItems
-        .filter((t) => t.type === 'EXPENSE')
+        .filter((t) => t.type === 'EXPENSE' && (activeCard ? isTransactionCountable(t) : t.isActive !== false))
         .reduce((acc, t) => acc + t.amountCents, 0);
 
       // Procura pagamento registrado para este cartão nesta fatura
@@ -1972,7 +2097,7 @@ export function FinanceProvider({ children }) {
       };
     });
     return map;
-  }, [cards, visibleTransactions, dashboardMonth, getTxDueDate]);
+  }, [cards, visibleTransactions, dashboardMonth, getTxDueDate, isCardActive, isTransactionCountable]);
 
   // Retrocompatibilidade para cardStats
   const cardStats = cardInvoices;
@@ -2007,7 +2132,10 @@ export function FinanceProvider({ children }) {
       const allCardTxs = visibleTransactions.filter((t) => t.cardId === card.id && t.status !== 'CANCELADO');
 
       // Limite total comprometido (soma de todas as parcelas ativas de qualquer época)
-      const committedTotalCents = allCardTxs.reduce((acc, t) => acc + (t.type === 'EXPENSE' ? t.amountCents : 0), 0);
+      const activeCard = isCardActive(card);
+      const committedTotalCents = allCardTxs
+        .filter((t) => (activeCard ? isTransactionCountable(t) : t.isActive !== false))
+        .reduce((acc, t) => acc + (t.type === 'EXPENSE' ? t.amountCents : 0), 0);
       const availableCents = Math.max(0, card.limitCents - committedTotalCents);
 
       // Itens que vencem estritamente no mês selecionado
@@ -2023,7 +2151,7 @@ export function FinanceProvider({ children }) {
       });
 
       const invoiceExpensesCents = monthItems
-        .filter((t) => t.type === 'EXPENSE')
+        .filter((t) => t.type === 'EXPENSE' && (activeCard ? isTransactionCountable(t) : t.isActive !== false))
         .reduce((acc, t) => acc + t.amountCents, 0);
 
       // Procura pagamento registrado para este cartão nesta fatura
@@ -2071,13 +2199,13 @@ export function FinanceProvider({ children }) {
     });
 
     return map;
-  }, [cards, visibleTransactions, invoiceSelectedMonth, getTxDueDate]);
+  }, [cards, visibleTransactions, invoiceSelectedMonth, getTxDueDate, isCardActive, isTransactionCountable]);
 
   // Função que calcula os envelopes e o comprometimento virtual para qualquer mês (Método dos Envelopes)
   const getEnvelopesForMonth = useCallback(
     (targetMonth) => {
       const spentByCat = {};
-      visibleTransactions.forEach((tx) => {
+      countableTransactions.forEach((tx) => {
         if (tx.status === 'CANCELADO') return;
         if (tx.type !== 'EXPENSE') return;
         // Não duplica transações técnicas de pagamento de fatura
@@ -2168,7 +2296,7 @@ export function FinanceProvider({ children }) {
         hasEnvelopes: envelopeList.length > 0,
       };
     },
-    [visibleTransactions, categories, monthlyEnvelopes, getTxDueDate]
+    [countableTransactions, categories, monthlyEnvelopes, getTxDueDate]
   );
 
   const dashboardEnvelopes = useMemo(() => {
@@ -2182,7 +2310,7 @@ export function FinanceProvider({ children }) {
     let bankExpenseRealized = 0;
     let bankExpensePending = 0;
 
-    visibleTransactions.forEach((tx) => {
+    countableTransactions.forEach((tx) => {
       if (tx.status === 'CANCELADO') return;
       // Ignora lançamentos de cartão e lançamentos técnicos de pagamento de fatura,
       // pois as faturas de cartão são contabilizadas de forma consolidada abaixo
@@ -2206,11 +2334,12 @@ export function FinanceProvider({ children }) {
       }
     });
 
-    // Faturas de Cartão de Crédito do mês selecionado
+    // Faturas de Cartão de Crédito do mês selecionado (apenas cartões ativos)
     let cardInvoicesRealized = 0;
     let cardInvoicesPending = 0;
 
     cards.forEach((card) => {
+      if (!isCardActive(card)) return;
       const stats = cardStats[card.id];
       if (!stats) return;
       const invTotal = stats.invoiceTotalCents || 0;
@@ -2228,12 +2357,13 @@ export function FinanceProvider({ children }) {
     const expensePending = bankExpensePending + cardInvoicesPending;
     const expenseTotal = expenseRealized + expensePending;
 
-    const totalBankBalance = visibleAccounts
-      .filter((a) => !a.archived)
+    const activeVisibleAccounts = visibleAccounts.filter(isAccountActive);
+
+    const totalBankBalance = activeVisibleAccounts
       .reduce((sum, a) => sum + (accountBalances[a.id] || 0), 0);
     // Saldo Operacional Livre (Contas correntes e dinheiro físico para o dia a dia)
-    const totalOperationalBalance = visibleAccounts
-      .filter((a) => !a.archived && (a.type === 'corrente' || a.type === 'dinheiro' || !a.type))
+    const totalOperationalBalance = activeVisibleAccounts
+      .filter((a) => a.type === 'corrente' || a.type === 'dinheiro' || !a.type)
       .reduce((sum, a) => sum + (accountBalances[a.id] || 0), 0);
     // Patrimônio Guardado / Cofrinhos (reserva protegida e de alta liquidez)
     const totalSavingsBalance = visibleSavingsGoals
@@ -2242,19 +2372,20 @@ export function FinanceProvider({ children }) {
     const totalPortfolioBalance = visiblePortfolioAssets
       .reduce((sum, a) => sum + Math.round(Number(a.quantity || 0) * Number(a.currentPriceCents || 0)), 0);
     // Contas de Investimento Tradicional (XP, etc.)
-    const totalInvestmentsBalance = visibleAccounts
-      .filter((a) => !a.archived && a.type === 'investimento')
+    const totalInvestmentsBalance = activeVisibleAccounts
+      .filter((a) => a.type === 'investimento')
       .reduce((sum, a) => sum + (accountBalances[a.id] || 0), 0);
     // Patrimônio Total Consolidado da Família (Contas Correntes + Cofrinhos/Reservas + Carteira de Ativos/Cripto)
     const totalFamilyNetWorth = totalOperationalBalance + totalSavingsBalance + totalPortfolioBalance;
 
-    const totalCardsAvailable = Object.values(cardStats).reduce((a, b) => a + b.availableCents, 0);
+    const totalCardsAvailable = cards
+      .filter(isCardActive)
+      .reduce((sum, c) => sum + (cardStats[c.id]?.availableCents || 0), 0);
     const projectedEndBalance = totalBankBalance + incomePending - expensePending;
     const envelopesCommitted = dashboardEnvelopes.totalResidualCommittedCents;
     const freeProjectedBalance = projectedEndBalance - envelopesCommitted;
 
     // Fluxo de Caixa Didático do Mês (Antes do Mês -> Entradas -> Saídas -> Fim do Mês)
-    const activeVisibleAccounts = visibleAccounts.filter((a) => !a.archived);
     const visibleAccIds = new Set(activeVisibleAccounts.map((a) => a.id));
     const monthStartStr = `${dashboardMonth}-01`;
 
@@ -2264,7 +2395,7 @@ export function FinanceProvider({ children }) {
     );
     let priorPendingNet = 0;
 
-    visibleTransactions.forEach((tx) => {
+    countableTransactions.forEach((tx) => {
       if (tx.status === 'CANCELADO') return;
       if (tx.cardId) return; // compras de cartão afetam o caixa via pagamento de fatura (isInvoicePayment)
 
@@ -2314,7 +2445,7 @@ export function FinanceProvider({ children }) {
       priorPendingNet,
       monthClosingProjectedBalance,
     };
-  }, [visibleTransactions, accountBalances, cardStats, cards, dashboardMonth, getTxDueDate, dashboardEnvelopes, visibleAccounts, visibleSavingsGoals, savingsGoalBalances, visiblePortfolioAssets]);
+  }, [countableTransactions, accountBalances, cardStats, cards, dashboardMonth, getTxDueDate, dashboardEnvelopes, visibleAccounts, visibleSavingsGoals, savingsGoalBalances, visiblePortfolioAssets, isAccountActive, isCardActive]);
 
 
   // Maiores Gastos por Categoria no Mês do Dashboard
@@ -2322,7 +2453,7 @@ export function FinanceProvider({ children }) {
     const expenseMap = {};
     let totalExpensesCents = 0;
 
-    visibleTransactions.forEach((tx) => {
+    countableTransactions.forEach((tx) => {
       if (tx.status === 'CANCELADO') return;
       const effectiveDate = getTxDueDate(tx) || tx.date;
       if (!effectiveDate || !effectiveDate.startsWith(dashboardMonth)) return;
@@ -2410,7 +2541,7 @@ export function FinanceProvider({ children }) {
       parentGroups,
       totalExpensesCents,
     };
-  }, [visibleTransactions, dashboardMonth, categories, getTxDueDate]);
+  }, [countableTransactions, dashboardMonth, categories, getTxDueDate]);
 
   // Lançamentos em atraso (comprometidos com vencimento anterior a hoje)
   const overdueTransactions = useMemo(() => {
@@ -2428,9 +2559,11 @@ export function FinanceProvider({ children }) {
   const upcomingCommitments = useMemo(() => {
     const todayStr = new Date().toISOString().slice(0, 10);
 
-    // Filtra transações não canceladas: vencimentos futuros ou pendentes/atrasados
+    // Filtra transações não canceladas e ativas: vencimentos futuros ou pendentes/atrasados
     const pendingOrUpcoming = allDisplayTransactions.filter((tx) => {
       if (tx.status === 'CANCELADO') return false;
+      if (tx.isActive === false || tx.isCardInactive) return false;
+      if (!tx.isInvoiceMaster && !tx.isHypothetical && !isTransactionCountable(tx)) return false;
       const due = getTxDueDate(tx);
       if (due >= todayStr) return true;
       return isTxOverdue(tx, todayStr);
@@ -2451,7 +2584,7 @@ export function FinanceProvider({ children }) {
     });
 
     return pendingOrUpcoming.slice(0, 6);
-  }, [allDisplayTransactions, getTxDueDate, isTxOverdue]);
+  }, [allDisplayTransactions, getTxDueDate, isTxOverdue, isTransactionCountable]);
 
   // Resumo de dados da importação de fatura em conferência
   const importSummary = useMemo(() => {
@@ -3932,14 +4065,109 @@ export function FinanceProvider({ children }) {
     }
   };
 
-  const toggleArchiveAccount = (id) => {
+  const getDayBeforeIso = (isoDate) => {
+    if (!isoDate) return '';
+    const d = new Date(`${String(isoDate).slice(0, 10)}T12:00:00`);
+    d.setDate(d.getDate() - 1);
+    return d.toISOString().slice(0, 10);
+  };
+
+  // Ativar / Desativar Conta Bancária com suporte a memória temporal (Fase 8)
+  const requestToggleAccountActive = (id) => {
     const target = accounts.find((a) => a.id === id);
     if (!target) return;
-    const updatedAcc = { ...target, archived: !target.archived };
-    const updated = accounts.map((a) => (a.id === id ? updatedAcc : a));
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const currentlyActive = isAccountActive(target);
+
+    if (currentlyActive) {
+      // Desativação imediata e reversível
+      const updatedAcc = {
+        ...target,
+        isActive: false,
+        archived: true,
+        disabledAt: todayIso,
+      };
+      const updated = accounts.map((a) => (a.id === id ? updatedAcc : a));
+      setAccounts(updated);
+      saveToLocalStorage(STORAGE_KEYS.accounts, updated);
+      syncItem('accounts', updatedAcc);
+    } else {
+      // Ao reativar, oferece escolha entre Retroativo vs. A partir da reativação
+      setActiveToggleModal({
+        isOpen: true,
+        entityType: 'account',
+        action: 'reactivate',
+        item: target,
+        seriesCount: 0,
+        futureCount: 0,
+        pastDisabledCount: 0,
+        futureDisabledCount: 0,
+      });
+    }
+  };
+
+  const confirmToggleAccountActive = ({ mode = 'retroactive', customStartDate, adjustedBalanceCents = null } = {}) => {
+    const target = activeToggleModal.item;
+    if (!target) return;
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const startFrom = customStartDate || todayIso;
+
+    let nextPeriods = Array.isArray(target.inactivePeriods) ? [...target.inactivePeriods] : [];
+    if (mode === 'prospective') {
+      const pauseFrom = target.disabledAt || todayIso;
+      const pauseTo = getDayBeforeIso(startFrom);
+      if (pauseFrom && pauseTo && pauseFrom <= pauseTo) {
+        nextPeriods.push({ from: pauseFrom, to: pauseTo });
+      }
+    }
+
+    let nextInitialBalanceCents = target.initialBalanceCents;
+    if (mode === 'prospective' && adjustedBalanceCents !== null && adjustedBalanceCents !== undefined && !Number.isNaN(Number(adjustedBalanceCents))) {
+      // Calcula o saldo que a conta teria com os novos períodos inativos
+      let projectedBal = target.initialBalanceCents;
+      visibleTransactions.forEach((tx) => {
+        if (tx.status !== 'REALIZADO' || tx.isActive === false) return;
+        const effDate = (tx.dueDate || tx.date || '').slice(0, 10);
+        if (isDateInInactivePeriods(effDate, nextPeriods)) return;
+        if (tx.type === 'TRANSFER') {
+          if (tx.accountId === target.id) projectedBal -= tx.amountCents;
+          if (tx.destinationAccountId === target.id) projectedBal += tx.amountCents;
+        } else if (tx.accountId === target.id) {
+          projectedBal += tx.type === 'INCOME' ? tx.amountCents : -tx.amountCents;
+        }
+      });
+      const delta = Number(adjustedBalanceCents) - projectedBal;
+      nextInitialBalanceCents = target.initialBalanceCents + delta;
+    }
+
+    const updatedAcc = {
+      ...target,
+      isActive: true,
+      archived: false,
+      disabledAt: null,
+      inactivePeriods: nextPeriods,
+      initialBalanceCents: nextInitialBalanceCents,
+    };
+    const updated = accounts.map((a) => (a.id === target.id ? updatedAcc : a));
     setAccounts(updated);
     saveToLocalStorage(STORAGE_KEYS.accounts, updated);
     syncItem('accounts', updatedAcc);
+    setActiveToggleModal({ isOpen: false, entityType: null, action: null, item: null, seriesCount: 0, futureCount: 0, pastDisabledCount: 0, futureDisabledCount: 0 });
+  };
+
+  const removeAccountInactivePeriod = (accountId, periodIndex) => {
+    const target = accounts.find((a) => a.id === accountId);
+    if (!target || !Array.isArray(target.inactivePeriods)) return;
+    const nextPeriods = target.inactivePeriods.filter((_, idx) => idx !== periodIndex);
+    const updatedAcc = { ...target, inactivePeriods: nextPeriods };
+    const updated = accounts.map((a) => (a.id === accountId ? updatedAcc : a));
+    setAccounts(updated);
+    saveToLocalStorage(STORAGE_KEYS.accounts, updated);
+    syncItem('accounts', updatedAcc);
+  };
+
+  const toggleArchiveAccount = (id) => {
+    requestToggleAccountActive(id);
   };
 
   const handleDeleteCard = (card) => {
@@ -3962,14 +4190,217 @@ export function FinanceProvider({ children }) {
     }
   };
 
-  const toggleArchiveCard = (id) => {
+  // Ativar / Desativar Cartão de Crédito com suporte a memória temporal (Fase 8)
+  const requestToggleCardActive = (id) => {
     const target = cards.find((c) => c.id === id);
     if (!target) return;
-    const updatedCard = { ...target, archived: !target.archived };
-    const updated = cards.map((c) => (c.id === id ? updatedCard : c));
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const currentlyActive = isCardActive(target);
+
+    if (currentlyActive) {
+      const updatedCard = {
+        ...target,
+        isActive: false,
+        archived: true,
+        disabledAt: todayIso,
+      };
+      const updated = cards.map((c) => (c.id === id ? updatedCard : c));
+      setCards(updated);
+      saveToLocalStorage(STORAGE_KEYS.cards, updated);
+      syncItem('cards', updatedCard);
+    } else {
+      setActiveToggleModal({
+        isOpen: true,
+        entityType: 'card',
+        action: 'reactivate',
+        item: target,
+        seriesCount: 0,
+        futureCount: 0,
+        pastDisabledCount: 0,
+        futureDisabledCount: 0,
+      });
+    }
+  };
+
+  const confirmToggleCardActive = ({ mode = 'retroactive', customStartDate } = {}) => {
+    const target = activeToggleModal.item;
+    if (!target) return;
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const startFrom = customStartDate || todayIso;
+
+    let nextPeriods = Array.isArray(target.inactivePeriods) ? [...target.inactivePeriods] : [];
+    if (mode === 'prospective') {
+      const pauseFrom = target.disabledAt || todayIso;
+      const pauseTo = getDayBeforeIso(startFrom);
+      if (pauseFrom && pauseTo && pauseFrom <= pauseTo) {
+        nextPeriods.push({ from: pauseFrom, to: pauseTo });
+      }
+    }
+
+    const updatedCard = {
+      ...target,
+      isActive: true,
+      archived: false,
+      disabledAt: null,
+      inactivePeriods: nextPeriods,
+    };
+    const updated = cards.map((c) => (c.id === target.id ? updatedCard : c));
     setCards(updated);
     saveToLocalStorage(STORAGE_KEYS.cards, updated);
     syncItem('cards', updatedCard);
+    setActiveToggleModal({ isOpen: false, entityType: null, action: null, item: null, seriesCount: 0, futureCount: 0, pastDisabledCount: 0, futureDisabledCount: 0 });
+  };
+
+  const removeCardInactivePeriod = (cardId, periodIndex) => {
+    const target = cards.find((c) => c.id === cardId);
+    if (!target || !Array.isArray(target.inactivePeriods)) return;
+    const nextPeriods = target.inactivePeriods.filter((_, idx) => idx !== periodIndex);
+    const updatedCard = { ...target, inactivePeriods: nextPeriods };
+    const updated = cards.map((c) => (c.id === cardId ? updatedCard : c));
+    setCards(updated);
+    saveToLocalStorage(STORAGE_KEYS.cards, updated);
+    syncItem('cards', updatedCard);
+  };
+
+  const toggleArchiveCard = (id) => {
+    requestToggleCardActive(id);
+  };
+
+  // Ativar / Desativar Lançamentos (avulso, recorrente ou parcelado) com memória temporal (Fase 8)
+  const requestToggleTransactionActive = (tx) => {
+    if (!tx || tx.isHypothetical) return;
+    if (tx.isInvoiceMaster && tx.cardId) {
+      requestToggleCardActive(tx.cardId);
+      return;
+    }
+
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const isActualRecurrence = Boolean(
+      tx.recurrenceRuleId &&
+      !String(tx.recurrenceRuleId).startsWith('PURCHASE_DATE:') &&
+      !String(tx.recurrenceRuleId).startsWith('INVOICE_PAY:') &&
+      !String(tx.recurrenceRuleId).startsWith('TRANSFER_DEST:') &&
+      !String(tx.recurrenceRuleId).startsWith('GOAL_TX:')
+    );
+    const hasSeries = Boolean(tx.installmentGroupId || isActualRecurrence);
+    const currentlyActive = tx.isActive !== false;
+
+    if (!hasSeries) {
+      // Lançamento avulso: alterna imediatamente
+      const updatedTx = {
+        ...tx,
+        isActive: !currentlyActive,
+        disabledAt: currentlyActive ? todayIso : null,
+        _localUpdatedAt: Date.now(),
+      };
+      markTransactionPending(updatedTx.id);
+      setTransactions((prev) => {
+        const updated = prev.map((t) => (t.id === tx.id ? updatedTx : t));
+        saveToLocalStorage(STORAGE_KEYS.transactions, updated);
+        return updated;
+      });
+      syncItem('transactions', updatedTx);
+      return;
+    }
+
+    // Lançamento recorrente ou parcelado: calcula métricas da série e abre modal
+    const matchesSeries = (t) =>
+      (tx.installmentGroupId && t.installmentGroupId === tx.installmentGroupId) ||
+      (isActualRecurrence && t.recurrenceRuleId === tx.recurrenceRuleId);
+
+    const seriesTxs = transactions.filter(matchesSeries);
+    const txEffDate = (getTxDueDate(tx) || tx.date || '').slice(0, 10);
+    const futureCount = seriesTxs.filter((t) => ((getTxDueDate(t) || t.date || '').slice(0, 10) >= txEffDate)).length;
+    const disabledSeriesTxs = seriesTxs.filter((t) => t.isActive === false);
+    const pastDisabledCount = disabledSeriesTxs.filter((t) => ((getTxDueDate(t) || t.date || '').slice(0, 10) < todayIso)).length;
+    const futureDisabledCount = disabledSeriesTxs.filter((t) => ((getTxDueDate(t) || t.date || '').slice(0, 10) >= todayIso)).length;
+
+    setActiveToggleModal({
+      isOpen: true,
+      entityType: 'transaction',
+      action: currentlyActive ? 'deactivate' : 'reactivate',
+      item: tx,
+      seriesCount: seriesTxs.length,
+      futureCount,
+      pastDisabledCount,
+      futureDisabledCount,
+    });
+  };
+
+  const confirmToggleTransactionActive = ({ scope = 'single', mode = 'retroactive', customStartDate } = {}) => {
+    const tx = activeToggleModal.item;
+    const action = activeToggleModal.action;
+    if (!tx || !action) return;
+
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const startFrom = customStartDate || todayIso;
+    const txEffDate = (getTxDueDate(tx) || tx.date || '').slice(0, 10);
+    const isActualRecurrence = Boolean(
+      tx.recurrenceRuleId &&
+      !String(tx.recurrenceRuleId).startsWith('PURCHASE_DATE:') &&
+      !String(tx.recurrenceRuleId).startsWith('INVOICE_PAY:') &&
+      !String(tx.recurrenceRuleId).startsWith('TRANSFER_DEST:') &&
+      !String(tx.recurrenceRuleId).startsWith('GOAL_TX:')
+    );
+
+    const matchesSeries = (t) =>
+      (tx.installmentGroupId && t.installmentGroupId === tx.installmentGroupId) ||
+      (isActualRecurrence && t.recurrenceRuleId === tx.recurrenceRuleId);
+
+    const changedTxs = [];
+    const nowTs = Date.now();
+
+    setTransactions((prev) => {
+      const updated = prev.map((t) => {
+        const effDate = (getTxDueDate(t) || t.date || '').slice(0, 10);
+        let shouldModify = false;
+
+        if (action === 'deactivate') {
+          if (scope === 'single') {
+            shouldModify = t.id === tx.id;
+          } else if (scope === 'future') {
+            shouldModify = matchesSeries(t) && effDate >= txEffDate;
+          } else if (scope === 'all') {
+            shouldModify = matchesSeries(t);
+          }
+
+          if (shouldModify && t.isActive !== false) {
+            const nextTx = { ...t, isActive: false, disabledAt: todayIso, _localUpdatedAt: nowTs };
+            changedTxs.push(nextTx);
+            return nextTx;
+          }
+        } else if (action === 'reactivate') {
+          if (mode === 'single') {
+            shouldModify = t.id === tx.id;
+          } else if (mode === 'prospective') {
+            shouldModify = matchesSeries(t) && t.isActive === false && effDate >= startFrom;
+          } else if (mode === 'retroactive') {
+            shouldModify = matchesSeries(t) && t.isActive === false;
+          }
+
+          if (shouldModify) {
+            const nextTx = { ...t, isActive: true, disabledAt: null, _localUpdatedAt: nowTs };
+            changedTxs.push(nextTx);
+            return nextTx;
+          }
+        }
+
+        return t;
+      });
+
+      saveToLocalStorage(STORAGE_KEYS.transactions, updated);
+      return updated;
+    });
+
+    if (changedTxs.length === 1) {
+      markTransactionPending(changedTxs[0].id);
+      syncItem('transactions', changedTxs[0]);
+    } else if (changedTxs.length > 1) {
+      changedTxs.forEach((c) => markTransactionPending(c.id));
+      syncBatchTransactions(changedTxs);
+    }
+
+    setActiveToggleModal({ isOpen: false, entityType: null, action: null, item: null, seriesCount: 0, futureCount: 0, pastDisabledCount: 0, futureDisabledCount: 0 });
   };
 
   const handleDeleteCategory = (cat) => {
@@ -5985,10 +6416,11 @@ export function FinanceProvider({ children }) {
 
     filteredTransactions.forEach((tx) => {
       if (tx.status === 'CANCELADO') return;
+      if (tx.isActive === false || tx.isCardInactive) return;
 
       if (tx.isInvoiceMaster) {
         if (isCategoryOrSearchActive) {
-          const matching = getMatchingInvoiceItems(tx);
+          const matching = getMatchingInvoiceItems(tx).filter((it) => isTransactionCountable(it));
           const matchingSum = matching.reduce((acc, it) => acc + (it.amountCents || 0), 0);
           expenseCents += matchingSum;
           totalCount += matching.length;
@@ -5996,6 +6428,8 @@ export function FinanceProvider({ children }) {
           expenseCents += tx.amountCents;
           totalCount += 1;
         }
+      } else if (!tx.isHypothetical && !isTransactionCountable(tx)) {
+        return;
       } else if (tx.type === 'TRANSFER') {
         if (selectedAccId) {
           if (tx.destinationAccountId === selectedAccId) {
@@ -6021,7 +6455,7 @@ export function FinanceProvider({ children }) {
       netCents: incomeCents - expenseCents,
       count: totalCount,
     };
-  }, [filteredTransactions, filterCategory, searchTerm, getMatchingInvoiceItems, filterSource]);
+  }, [filteredTransactions, filterCategory, searchTerm, getMatchingInvoiceItems, filterSource, isTransactionCountable]);
 
   // Alternador de ordenação de colunas da tabela de lançamentos
   const handleSortTransactions = (field) => {
@@ -6360,6 +6794,22 @@ export function FinanceProvider({ children }) {
     visiblePortfolioAssets,
     portfolioSummary,
     visibleTransactions,
+    countableTransactions,
+    inactiveSummary,
+    isAccountActive,
+    isCardActive,
+    isDateInInactivePeriods,
+    isTransactionCountable,
+    activeToggleModal,
+    setActiveToggleModal,
+    requestToggleAccountActive,
+    confirmToggleAccountActive,
+    removeAccountInactivePeriod,
+    requestToggleCardActive,
+    confirmToggleCardActive,
+    removeCardInactivePeriod,
+    requestToggleTransactionActive,
+    confirmToggleTransactionActive,
     accountBalances,
     cardStats,
     overdueTransactions,

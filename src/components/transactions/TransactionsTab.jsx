@@ -25,8 +25,10 @@ import {
   ArrowLeftRight,
   ArrowDownLeft,
   ArrowUpRight,
+  Power,
 } from 'lucide-react';
 import { formatMoney, formatDateBR, getTxDueDate, isTxOverdue, compareTransactionsChronologically } from '../../utils/formatters';
+import { useFinance } from '../../contexts/FinanceContext';
 
 export default function TransactionsTab({
   searchTerm,
@@ -78,6 +80,9 @@ export default function TransactionsTab({
   scenarios = [],
   handleQuickPayTransaction,
 }) {
+  const finance = useFinance();
+  const requestToggleTransactionActive = finance.requestToggleTransactionActive;
+  const isTransactionCountable = finance.isTransactionCountable || ((t) => t?.isActive !== false);
   // Identifica se há uma conta bancária ou cartão específico filtrado
   const selectedAccount = React.useMemo(() => {
     if (!filterSource || filterSource === 'ALL' || filterSource === 'ACCOUNTS_ONLY' || filterSource === 'CARDS_ONLY') {
@@ -962,6 +967,11 @@ export default function TransactionsTab({
                                   <span>Em Atraso</span>
                                 </span>
                               )}
+                              {tx.isCardInactive && (
+                                <span className="text-[10px] bg-amber-100 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded-full font-bold uppercase">
+                                  Cartão Inativo
+                                </span>
+                              )}
                             </div>
                           </td>
 
@@ -1193,8 +1203,13 @@ export default function TransactionsTab({
                                 </td>
 
                                 {/* 6. Valor */}
-                                <td className="py-2.5 px-4 text-right font-medium whitespace-nowrap text-slate-700">
+                                <td className={`py-2.5 px-4 text-right font-medium whitespace-nowrap ${item.isActive === false ? 'text-slate-400 line-through' : 'text-slate-700'}`}>
                                   - {formatMoney(item.amountCents)}
+                                  {item.isActive === false && (
+                                    <span className="ml-1.5 text-[9px] bg-amber-100 text-amber-800 border border-amber-200 px-1.5 py-0.2 rounded-full font-bold uppercase no-underline inline-block">
+                                      Inativo
+                                    </span>
+                                  )}
                                 </td>
 
                                 {/* 6.1 Saldo Resultante (se extrato por conta) */}
@@ -1216,6 +1231,20 @@ export default function TransactionsTab({
                                       </span>
                                     ) : (
                                       <>
+                                        {requestToggleTransactionActive && (
+                                          <button
+                                            type="button"
+                                            onClick={() => requestToggleTransactionActive(item)}
+                                            className={`p-1 rounded transition cursor-pointer ${
+                                              item.isActive === false
+                                                ? 'text-emerald-600 bg-emerald-50 hover:bg-emerald-100'
+                                                : 'text-slate-400 hover:text-amber-600 hover:bg-amber-50'
+                                            }`}
+                                            title={item.isActive === false ? 'Reativar esta compra' : 'Desativar esta compra (fora da contabilidade)'}
+                                          >
+                                            <Power className="w-3.5 h-3.5" />
+                                          </button>
+                                        )}
                                         <button
                                           type="button"
                                           onClick={() => openTransactionModal('edit', item)}
@@ -1253,12 +1282,16 @@ export default function TransactionsTab({
                   const isTransfer = tx.type === 'TRANSFER';
                   const isTransferIn = isTransfer && selectedAccount && selectedAccount.id === tx.destinationAccountId;
                   const isTransferOut = isTransfer && selectedAccount && selectedAccount.id === tx.accountId;
+                  const isTxOwnInactive = tx.isActive === false;
+                  const isTxEffectivelyInactive = !tx.isHypothetical && (isTxOwnInactive || !isTransactionCountable(tx));
 
                   return (
                     <tr
                       key={tx.id}
                       className={`transition-colors ${
-                        tx.isHypothetical
+                        isTxEffectivelyInactive
+                          ? 'bg-slate-50/80 opacity-60 hover:opacity-90'
+                          : tx.isHypothetical
                           ? 'bg-purple-50/20 hover:bg-purple-50/40 border-l-2 border-purple-500'
                           : isOverdue
                           ? 'bg-rose-50/40 hover:bg-rose-50/70 border-l-4 border-rose-500'
@@ -1294,7 +1327,15 @@ export default function TransactionsTab({
                       {/* 2. Descrição */}
                       <td className="py-3 px-4 font-medium text-slate-900">
                         <div className="flex items-center space-x-2 flex-wrap gap-y-1">
-                          <span>{tx.description}</span>
+                          <span className={isTxEffectivelyInactive ? 'line-through text-slate-500' : ''}>{tx.description}</span>
+                          {isTxEffectivelyInactive && (
+                            <span
+                              className="text-[10px] bg-amber-100 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded-full font-bold uppercase"
+                              title={isTxOwnInactive ? 'Lançamento desativado (desconsiderado da contabilidade)' : 'Conta/cartão inativo ou em período pausado'}
+                            >
+                              {isTxOwnInactive ? 'Inativo' : 'Fora da Contabilidade'}
+                            </span>
+                          )}
                           {isTransfer && !selectedAccount && (
                             <span
                               className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-sky-50 text-sky-700 border border-sky-200"
@@ -1560,6 +1601,20 @@ export default function TransactionsTab({
                               )
                             )}
 
+                            {requestToggleTransactionActive && (
+                              <button
+                                type="button"
+                                onClick={() => requestToggleTransactionActive(tx)}
+                                className={`p-1.5 rounded-md transition cursor-pointer ${
+                                  isTxOwnInactive
+                                    ? 'text-emerald-600 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200'
+                                    : 'text-slate-500 hover:text-amber-600 hover:bg-amber-50'
+                                }`}
+                                title={isTxOwnInactive ? 'Reativar lançamento' : 'Desativar lançamento (desconsiderar da contabilidade)'}
+                              >
+                                <Power className="w-4 h-4" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => openTransactionModal('edit', tx)}

@@ -20,6 +20,7 @@ import {
   Clock,
   PiggyBank,
   TrendingUp,
+  Power,
 } from 'lucide-react';
 import { formatMoney, formatDateBR, formatMonthLabel, getTxDueDate, isTxOverdue } from '../../utils/formatters';
 import { useFinance } from '../../contexts/FinanceContext';
@@ -72,6 +73,15 @@ export default function DashboardTab({
     profitLossPercent: 0,
   };
   const hasFamilySharedAccess = finance.hasFamilySharedAccess ?? true;
+  const inactiveSummary = finance.inactiveSummary || {
+    inactiveAccountsCount: 0,
+    inactiveCardsCount: 0,
+    inactiveTransactionsCount: 0,
+    accountsWithPeriodsCount: 0,
+    cardsWithPeriodsCount: 0,
+    totalInactiveCount: 0,
+    hasAnyInactive: false,
+  };
   return (
     <div className="space-y-6">
       {/* Aviso de Visão Ativa */}
@@ -97,6 +107,47 @@ export default function DashboardTab({
           </button>
         </div>
       ) : null}
+
+      {/* Aviso discreto quando existem contas, cartões ou lançamentos inativos fora da contabilidade */}
+      {inactiveSummary.hasAnyInactive && (
+        <div className="p-3 bg-amber-50/90 border border-amber-200 rounded-xl text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center space-x-2">
+            <Power className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              <strong>Itens fora da contabilidade:</strong>{' '}
+              {[
+                inactiveSummary.inactiveAccountsCount > 0 && `${inactiveSummary.inactiveAccountsCount} conta${inactiveSummary.inactiveAccountsCount > 1 ? 's' : ''} inativa${inactiveSummary.inactiveAccountsCount > 1 ? 's' : ''}`,
+                inactiveSummary.inactiveCardsCount > 0 && `${inactiveSummary.inactiveCardsCount} cartão${inactiveSummary.inactiveCardsCount > 1 ? 'ões' : ''} inativo${inactiveSummary.inactiveCardsCount > 1 ? 's' : ''}`,
+                inactiveSummary.inactiveTransactionsCount > 0 && `${inactiveSummary.inactiveTransactionsCount} lançamento${inactiveSummary.inactiveTransactionsCount > 1 ? 's' : ''} inativo${inactiveSummary.inactiveTransactionsCount > 1 ? 's' : ''}`,
+                (inactiveSummary.accountsWithPeriodsCount + inactiveSummary.cardsWithPeriodsCount) > 0 && 'períodos pausados ativos',
+              ]
+                .filter(Boolean)
+                .join(' • ')}
+              .
+            </span>
+          </div>
+          <div className="flex items-center space-x-2 shrink-0">
+            {(inactiveSummary.inactiveAccountsCount > 0 || inactiveSummary.inactiveCardsCount > 0 || inactiveSummary.accountsWithPeriodsCount > 0 || inactiveSummary.cardsWithPeriodsCount > 0) && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('accounts')}
+                className="font-bold underline text-amber-900 hover:text-amber-700 cursor-pointer"
+              >
+                Ver Contas & Cartões
+              </button>
+            )}
+            {inactiveSummary.inactiveTransactionsCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('transactions')}
+                className="font-bold underline text-amber-900 hover:text-amber-700 cursor-pointer"
+              >
+                Ver Lançamentos
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Card de Boas-vindas para Sistema Limpo (0 Contas e 0 Lançamentos) */}
       {accounts.length === 0 && transactions.length === 0 && (

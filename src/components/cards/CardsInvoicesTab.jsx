@@ -14,8 +14,11 @@ import {
   Edit2,
   RotateCcw,
   Lock,
+  Power,
+  X,
 } from 'lucide-react';
 import { formatMoney, formatDateBR, formatMonthLabel, getTxDueDate } from '../../utils/formatters';
+import { useFinance } from '../../contexts/FinanceContext';
 
 export default function CardsInvoicesTab({
   cards = [],
@@ -36,6 +39,11 @@ export default function CardsInvoicesTab({
 }) {
   // Estado local para controle de acordeão dos cartões (recolhidos por padrão)
   const [expandedCards, setExpandedCards] = useState({});
+  const finance = useFinance();
+  const isCardActive = finance.isCardActive || ((c) => c && c.isActive !== false && !c.archived);
+  const requestToggleCardActive = finance.requestToggleCardActive;
+  const requestToggleTransactionActive = finance.requestToggleTransactionActive;
+  const removeCardInactivePeriod = finance.removeCardInactivePeriod;
 
   const areAllExpanded = cards.length > 0 && cards.every((c) => Boolean(expandedCards[c.id]));
 
@@ -163,15 +171,43 @@ export default function CardsInvoicesTab({
             closingDateIso: '',
           };
           const isExpanded = Boolean(expandedCards[card.id]);
+          const cardActive = isCardActive(card);
 
           return (
-            <div key={card.id} className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm transition-all duration-200">
+            <div
+              key={card.id}
+              className={`rounded-2xl border p-6 shadow-sm transition-all duration-200 ${
+                cardActive
+                  ? 'bg-white border-slate-200'
+                  : 'bg-slate-50/80 border-dashed border-slate-300 opacity-75'
+              }`}
+            >
               <div className="flex flex-col md:flex-row justify-between md:items-center pb-4 border-b border-slate-100 gap-4">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="w-3.5 h-3.5 rounded-full" style={{ backgroundColor: card.color || '#1e293b' }} />
-                    <h3 className="text-base font-bold text-slate-900">{card.name}</h3>
+                    <span className="w-3.5 h-3.5 rounded-full" style={{ backgroundColor: cardActive ? (card.color || '#1e293b') : '#94a3b8' }} />
+                    <h3 className={`text-base font-bold ${cardActive ? 'text-slate-900' : 'text-slate-500 line-through'}`}>{card.name}</h3>
                     <span className="text-xs text-slate-500">({card.bank} • {card.flag})</span>
+                    {!cardActive && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full uppercase bg-amber-100 text-amber-800 border border-amber-200">
+                        Inativo • Fora da Contabilidade
+                      </span>
+                    )}
+                    {requestToggleCardActive && (
+                      <button
+                        type="button"
+                        onClick={() => requestToggleCardActive(card.id)}
+                        className={`px-2 py-0.5 text-[11px] font-semibold rounded-lg border flex items-center space-x-1 transition cursor-pointer ${
+                          cardActive
+                            ? 'bg-slate-50 text-slate-600 hover:bg-amber-50 hover:text-amber-700 border-slate-200 hover:border-amber-200'
+                            : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border-emerald-200'
+                        }`}
+                        title={cardActive ? 'Desativar cartão da contabilidade' : 'Reativar cartão'}
+                      >
+                        <Power className="w-3 h-3" />
+                        <span>{cardActive ? 'Desativar' : 'Reativar'}</span>
+                      </button>
+                    )}
                     {/* Badge de Situação da Fatura */}
                     <span
                       className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase flex items-center space-x-1 border ${
@@ -372,11 +408,24 @@ export default function CardsInvoicesTab({
                   <div className="divide-y divide-slate-100">
                     {info.monthItems.map((item) => {
                       const cat = categories.find((c) => c.id === item.categoryId);
+                      const itemActive = item.isActive !== false;
                       return (
-                        <div key={item.id} className="py-3 flex items-center justify-between hover:bg-slate-50 px-2 rounded-lg transition">
+                        <div
+                          key={item.id}
+                          className={`py-3 flex items-center justify-between hover:bg-slate-50 px-2 rounded-lg transition ${
+                            !itemActive ? 'opacity-55 bg-slate-50/70' : ''
+                          }`}
+                        >
                           <div>
-                            <div className="flex items-center space-x-2">
-                              <span className="font-semibold text-sm text-slate-900">{item.description}</span>
+                            <div className="flex items-center space-x-2 flex-wrap gap-y-1">
+                              <span className={`font-semibold text-sm ${itemActive ? 'text-slate-900' : 'text-slate-500 line-through'}`}>
+                                {item.description}
+                              </span>
+                              {!itemActive && (
+                                <span className="text-[9px] bg-amber-100 text-amber-800 border border-amber-200 px-1.5 py-0.2 rounded-full font-bold uppercase">
+                                  Inativo
+                                </span>
+                              )}
                               {item.installmentCount && (
                                 <span className="text-[10px] bg-purple-100 text-purple-700 px-1.5 py-0.5 rounded font-semibold">
                                   {item.installmentNumber}/{item.installmentCount}
@@ -417,21 +466,39 @@ export default function CardsInvoicesTab({
                               )}
                             </span>
                           </div>
-                          <div className="flex items-center space-x-3">
-                            <span className="font-bold text-sm text-slate-900">{formatMoney(item.amountCents)}</span>
+                          <div className="flex items-center space-x-2">
+                            <span className={`font-bold text-sm ${itemActive ? 'text-slate-900' : 'text-slate-400 line-through'}`}>
+                              {formatMoney(item.amountCents)}
+                            </span>
                             {item.isMasked ? (
                               <span className="p-1 text-slate-300 cursor-not-allowed" title={`Lançamento pessoal de ${item.maskedOwnerName || 'outro membro'} — protegido por privacidade`}>
                                 <Lock className="w-3.5 h-3.5 text-slate-400" />
                               </span>
                             ) : (
-                              <button
-                                type="button"
-                                onClick={() => openTransactionModal('edit', item)}
-                                className="p-1 text-slate-400 hover:text-blue-600 rounded transition cursor-pointer"
-                                title="Editar lançamento"
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
+                              <>
+                                {requestToggleTransactionActive && (
+                                  <button
+                                    type="button"
+                                    onClick={() => requestToggleTransactionActive(item)}
+                                    className={`p-1 rounded transition cursor-pointer ${
+                                      itemActive
+                                        ? 'text-slate-400 hover:text-amber-600 hover:bg-amber-50'
+                                        : 'text-emerald-600 bg-emerald-50 hover:bg-emerald-100'
+                                    }`}
+                                    title={itemActive ? 'Desativar lançamento (fora da contabilidade)' : 'Reativar lançamento'}
+                                  >
+                                    <Power className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => openTransactionModal('edit', item)}
+                                  className="p-1 text-slate-400 hover:text-blue-600 rounded transition cursor-pointer"
+                                  title="Editar lançamento"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                </button>
+                              </>
                             )}
                           </div>
                         </div>

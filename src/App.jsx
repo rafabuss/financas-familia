@@ -32,6 +32,7 @@ import EntityModal from './components/modals/EntityModal';
 import TransactionModal from './components/modals/TransactionModal';
 import FamilyManagementModal from './components/modals/FamilyManagementModal';
 import { DeleteTransactionModal, DeleteInvoiceModal } from './components/modals/DeleteModals';
+import ActiveToggleModal from './components/modals/ActiveToggleModal';
 import { InvoicePaymentModal, CardPaymentPromptModal } from './components/modals/InvoicePaymentModal';
 import { EnvelopeScheduleModal, DeleteEnvelopeModal, CategoryConflictModal } from './components/modals/EnvelopeModals';
 import { formatDateBR } from './utils/formatters';
@@ -121,6 +122,12 @@ function AppContent() {
     handleResetFilters,
     filteredTotals,
     allDisplayTransactions,
+    countableTransactions,
+    activeToggleModal,
+    setActiveToggleModal,
+    confirmToggleAccountActive,
+    confirmToggleCardActive,
+    confirmToggleTransactionActive,
     handleSortTransactions,
     txSort,
     getMatchingInvoiceItems,
@@ -703,7 +710,7 @@ function AppContent() {
             availableWhatIfStreams={availableWhatIfStreams}
             categories={categories}
             handleSaveWhatIfAsScenario={handleSaveWhatIfAsScenario}
-            visibleTransactions={visibleTransactions}
+            visibleTransactions={countableTransactions}
             monthSummary={monthSummary}
             monthlyEnvelopes={monthlyEnvelopes}
             projectionSort={projectionSort}
@@ -835,6 +842,26 @@ function AppContent() {
         deleteInvoiceModalState={deleteInvoiceModalState}
         setDeleteInvoiceModalState={setDeleteInvoiceModalState}
         handleConfirmDeleteInvoice={handleConfirmDeleteInvoice}
+      />
+
+      <ActiveToggleModal
+        modalState={activeToggleModal}
+        onClose={() =>
+          setActiveToggleModal({
+            isOpen: false,
+            entityType: null,
+            action: null,
+            item: null,
+            seriesCount: 0,
+            futureCount: 0,
+            pastDisabledCount: 0,
+            futureDisabledCount: 0,
+          })
+        }
+        onConfirmAccount={confirmToggleAccountActive}
+        onConfirmCard={confirmToggleCardActive}
+        onConfirmTransaction={confirmToggleTransactionActive}
+        accountBalances={accountBalances}
       />
 
       <InvoicePaymentModal
